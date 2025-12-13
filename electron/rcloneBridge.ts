@@ -1,6 +1,6 @@
 import { app } from 'electron';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import {
   accessSync,
@@ -8,6 +8,7 @@ import {
   constants as fsConstants,
   existsSync,
   mkdirSync,
+  writeFileSync,
 } from 'node:fs';
 
 type RcloneJobHandlers = {
@@ -26,17 +27,41 @@ export type RcloneJobOptions = {
 export class RcloneBridge {
   private readonly processes = new Map<string, ChildProcess>();
 
-  resolveBinaryPath(): string {
+  resolveRcloneBinary(): string {
     const platform = process.platform;
     const binaryName = platform === 'win32' ? 'rclone.exe' : 'rclone';
     const platformFolder = this.getPlatformFolder(platform);
+    const searchedPaths: string[] = [];
 
-    const binaryPath = app.isPackaged
-      ? path.join(process.resourcesPath, 'bin', binaryName)
-      : path.join(app.getAppPath(), 'resources', platformFolder, binaryName);
+    if (app.isPackaged) {
+      const packagedPath = path.join(process.resourcesPath, platformFolder, binaryName);
+      searchedPaths.push(packagedPath);
+      if (existsSync(packagedPath)) {
+        this.ensureExecutable(packagedPath);
+        return packagedPath;
+      }
+    } else {
+      const projectPath = path.resolve(app.getAppPath(), 'resources', platformFolder, binaryName);
+      searchedPaths.push(projectPath);
+      if (existsSync(projectPath)) {
+        this.ensureExecutable(projectPath);
+        return projectPath;
+      }
 
-    this.ensureExecutable(binaryPath);
-    return binaryPath;
+      const whichPath = this.findBinaryOnPath(binaryName);
+      if (whichPath) {
+        this.ensureExecutable(whichPath);
+        return whichPath;
+      }
+
+      searchedPaths.push('PATH');
+    }
+
+    throw new Error(
+      `rclone não encontrado. Procurado em: ${searchedPaths.join(
+        ', ',
+      )}. Instale via brew install rclone ou adicione o binário em resources/mac/rclone.`,
+    );
   }
 
   getConfigPath(): string {
@@ -45,7 +70,12 @@ export class RcloneBridge {
       mkdirSync(configDir, { recursive: true });
     }
 
-    return path.join(configDir, 'rclone.conf');
+    const configPath = path.join(configDir, 'rclone.conf');
+    if (!existsSync(configPath)) {
+      writeFileSync(configPath, '');
+    }
+
+    return configPath;
   }
 
   startJob(options: RcloneJobOptions, handlers: RcloneJobHandlers = {}) {
@@ -53,7 +83,7 @@ export class RcloneBridge {
       throw new Error(`Já existe um job ativo com id ${options.jobId}`);
     }
 
-    const binaryPath = this.resolveBinaryPath();
+    const binaryPath = this.resolveRcloneBinary();
     const configPath = this.getConfigPath();
     const args = [
       '--config',
@@ -70,6 +100,7 @@ export class RcloneBridge {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
+        RCLONE_CONFIG: configPath,
         ...options.env,
       },
     });
@@ -86,7 +117,12 @@ export class RcloneBridge {
     const stderrReader = createInterface({ input: child.stderr });
 
     stdoutReader.on('line', (line) => handlers.onStdout?.(line));
-    stderrReader.on('line', (line) => handlers.onStderr?.(line));
+    stderrReader.on('line', (line) => {
+      if (this.isMissingRemoteError(line)) {
+        console.warn(`[rclone] Remote não encontrado no config ${configPath}: ${line}`);
+      }
+      handlers.onStderr?.(line);
+    });
 
     child.once('exit', (code, signal) => {
       stdoutReader.close();
@@ -105,6 +141,46 @@ export class RcloneBridge {
     return child;
   }
 
+  async listRemotes(): Promise<{ remotes: string[]; configPath: string }> {
+    const binaryPath = this.resolveRcloneBinary();
+    const configPath = this.getConfigPath();
+    const result = spawnSync(binaryPath, ['listremotes'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        RCLONE_CONFIG: configPath,
+      },
+    });
+
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.split(/\r?\n/).filter(Boolean);
+    const remotes = output.map((line) => line.trim()).filter(Boolean);
+    return { remotes, configPath };
+  }
+
+  async createDriveRemote(): Promise<void> {
+    const binaryPath = this.resolveRcloneBinary();
+    const configPath = this.getConfigPath();
+
+    const child = spawn(binaryPath, ['config', 'create', 'conduit-gdrive', 'drive', 'scope', 'drive'], {
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        RCLONE_CONFIG: configPath,
+      },
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      child.once('exit', (code) => {
+        if (code === 0) {
+          resolve();
+        } else {
+          reject(new Error(`rclone config create saiu com código ${code}`));
+        }
+      });
+      child.once('error', (err) => reject(err));
+    });
+  }
+
   terminate(jobId: string) {
     const child = this.processes.get(jobId);
     if (!child) {
@@ -112,11 +188,11 @@ export class RcloneBridge {
     }
 
     const terminated = child.kill('SIGTERM');
-    if (!terminated) {
-      return false;
+    if (terminated) {
+      this.processes.delete(jobId);
     }
 
-    return true;
+    return terminated;
   }
 
   terminateAll() {
@@ -128,21 +204,45 @@ export class RcloneBridge {
   }
 
   private ensureExecutable(binaryPath: string) {
-    if (!existsSync(binaryPath)) {
-      throw new Error(`Binário do rclone não encontrado em ${binaryPath}`);
+    if (existsSync(binaryPath) && process.platform !== 'win32') {
+      try {
+        chmodSync(binaryPath, 0o755);
+      } catch (error) {
+        console.warn(
+          `[rclone] Falha ao aplicar chmod em ${binaryPath}: ${(error as Error).message}`,
+        );
+      }
     }
 
     try {
       accessSync(binaryPath, fsConstants.X_OK);
     } catch (error) {
-      if (process.platform === 'win32') {
-        throw new Error(
-          `Rclone sem permissão de execução em ${binaryPath}: ${(error as Error).message}`,
-        );
-      }
-
-      chmodSync(binaryPath, 0o755);
+      throw new Error(
+        `Rclone sem permissão de execução em ${binaryPath}: ${(error as Error).message}`,
+      );
     }
+  }
+
+  private findBinaryOnPath(binaryName: string) {
+    try {
+      const result = spawnSync('which', [binaryName], { encoding: 'utf8' });
+      if (result.status === 0) {
+        const resolved = result.stdout.trim();
+        return resolved || null;
+      }
+    } catch (error) {
+      console.warn(`[rclone] Falha ao executar which: ${(error as Error).message}`);
+    }
+    return null;
+  }
+
+  private isMissingRemoteError(line: string) {
+    const normalized = line.toLowerCase();
+    return (
+      normalized.includes("didn't find section in config file") ||
+      normalized.includes('could not find section in config file') ||
+      normalized.includes('could not find section in config')
+    );
   }
 
   private getPlatformFolder(platform: NodeJS.Platform) {

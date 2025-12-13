@@ -5,15 +5,15 @@
   "type": "commonjs",
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "concurrently -k \"npm:dev:renderer\" \"npm:dev:tsc\" \"npm:dev:electron\"",
+    "dev": "concurrently -k \"npm run dev:main\" \"npm run dev:renderer\" \"npm run dev:electron\"",
+    "dev:main": "tsc -p tsconfig.electron.json --watch",
     "dev:renderer": "vite",
-    "dev:tsc": "tsc -w -p tsconfig.electron.json",
-    "dev:electron": "wait-on tcp:5173 dist-electron/main.js && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .",
+    "dev:electron": "ELECTRON_RUN_AS_NODE= wait-on tcp:5173 dist-electron/main.js && ELECTRON_RUN_AS_NODE= electron dist-electron/main.js",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc -b",
-    "start": "cross-env NODE_ENV=production electron ."
+    "start": "cross-env ELECTRON_RUN_AS_NODE= NODE_ENV=production electron ."
   },
   "dependencies": {
     "react": "^19.2.0",
