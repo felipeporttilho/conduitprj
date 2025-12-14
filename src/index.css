@@ -3,8 +3,9 @@
 @tailwind utilities;
 
 :root {
-  color: #fff;
-  font-family: 'Inter', 'SF Pro Display', system-ui, sans-serif;
+  color: #0f172a;
+  background-color: #f6f8fb;
+  font-family: 'SF Pro Display', 'Inter', system-ui, sans-serif;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
 }
@@ -12,5 +13,5 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background-color: #050816;
+  background-color: #f6f8fb;
 }

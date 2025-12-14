@@ -1,65 +1,43 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import SystemScreen, { SidebarLayout } from './screens/SystemScreen';
+import UploadPage from './screens/UploadPage';
+import UploadsScreen from './screens/UploadsScreen';
+import type { DriveStatus } from './types/drive';
+import SidebarUser from './components/SidebarUser';
+import { useUserProfile } from './hooks/useUserProfile';
 
-type FolderResult = { path: string } | null;
-type DriveStatus = { connected: boolean; remotes: string[]; configPath: string };
-type ProgressEvent = { jobId: string; type: string; data: unknown };
-type LogEntry = { id: string; type: string; text: string };
-const MAX_LOGS = 80;
+type View = 'system' | 'uploads' | 'newUpload' | 'drive' | 'settings';
+
+type PlaceholderProps = {
+  title: string;
+  description: string;
+};
+
+function PlaceholderScreen({ title, description }: PlaceholderProps) {
+  return (
+    <div className="flex flex-1 items-center justify-center p-10">
+      <div className="max-w-xl text-center">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-600">
+          <svg aria-hidden viewBox="0 0 24 24" className="h-7 w-7" fill="currentColor">
+            <path d="M11 2a1 1 0 0 0-.9.56l-8 16A1 1 0 0 0 3 20h18a1 1 0 0 0 .9-1.44l-8-16A1 1 0 0 0 12 2h-1Zm.34 4h1.32l5.58 11H5.08L11.34 6ZM12 9a1 1 0 0 0-1 1v3a1 1 0 1 0 2 0v-3a1 1 0 0 0-1-1Zm0 6.5a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Z" />
+          </svg>
+        </div>
+        <h2 className="text-2xl font-semibold text-slate-900 mb-2">{title}</h2>
+        <p className="text-slate-600">{description}</p>
+      </div>
+    </div>
+  );
+}
 
 function App() {
-  const [folderPath, setFolderPath] = useState<string | null>(null);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [currentView, setCurrentView] = useState<View>('uploads');
   const [driveStatus, setDriveStatus] = useState<DriveStatus | null>(null);
   const [driveLoading, setDriveLoading] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [doneMessage, setDoneMessage] = useState<string | null>(null);
+  const profileEnabled = !!driveStatus?.connected && !driveStatus?.authExpired;
+  const { profile, loading: profileLoading } = useUserProfile(profileEnabled);
 
-  const handlePickFolder = async () => {
-    setStatus('loading');
-    setErrorMessage(null);
-
-    try {
-      const result: FolderResult = await window.conduit.pickFolder();
-
-      if (result?.path) {
-        console.log('Pasta selecionada:', result.path);
-        setFolderPath(result.path);
-      } else {
-        console.log('Seleção cancelada pelo usuário');
-        setFolderPath(null);
-      }
-
-      setStatus('idle');
-    } catch (error) {
-      console.error('Erro ao selecionar pasta', error);
-      setErrorMessage('Falha ao abrir o seletor de pastas.');
-      setStatus('error');
-    }
-  };
-
-  const slugifyFolder = (fullPath: string) => {
-    const parts = fullPath.split(/[/\\]/).filter(Boolean);
-    const base = parts[parts.length - 1] || parts[parts.length - 2] || 'upload';
-    const slug = base
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, '')
-      .trim()
-      .replace(/\s+/g, '-')
-      .replace(/-+/g, '-');
-    return slug || 'upload';
-  };
-
-  const remoteTarget = useMemo(() => {
-    if (!folderPath) return null;
-    const slug = slugifyFolder(folderPath);
-    return `conduit-gdrive:conduit-test/${slug}`;
-  }, [folderPath]);
-
-  const refreshDriveStatus = async () => {
+  const refreshDriveStatus = useCallback(async () => {
     setDriveLoading(true);
     setDriveError(null);
     try {
@@ -71,9 +49,9 @@ function App() {
     } finally {
       setDriveLoading(false);
     }
-  };
+  }, []);
 
-  const handleDriveConnect = async () => {
+  const handleDriveConnect = useCallback(async () => {
     setDriveLoading(true);
     setDriveError(null);
     try {
@@ -85,198 +63,149 @@ function App() {
     } finally {
       setDriveLoading(false);
     }
-  };
-
-  const appendLog = (entry: LogEntry) => {
-    setLogs((prev) => {
-      const next = [...prev, entry];
-      return next.slice(-MAX_LOGS);
-    });
-  };
-
-  const handleUploadStart = async () => {
-    if (!folderPath || !remoteTarget || uploading) return;
-    setUploading(true);
-    setDoneMessage(null);
-    const jobId = `job-${Date.now()}`;
-    setActiveJobId(jobId);
-
-    try {
-      await window.conduit.upload.start({
-        jobId,
-        sourcePath: folderPath,
-        remote: remoteTarget,
-      });
-    } catch (error) {
-      console.error(error);
-      appendLog({
-        id: `${Date.now()}-error`,
-        type: 'error',
-        text: 'Falha ao iniciar upload: ' + (error as Error).message,
-      });
-      setUploading(false);
-      setActiveJobId(null);
-    }
-  };
-
-  const handleUploadCancel = async () => {
-    if (!activeJobId) return;
-    try {
-      await window.conduit.upload.cancel(activeJobId);
-      appendLog({
-        id: `${Date.now()}-cancel`,
-        type: 'info',
-        text: `Upload ${activeJobId} cancelado`,
-      });
-    } catch (error) {
-      console.error(error);
-      appendLog({
-        id: `${Date.now()}-error`,
-        type: 'error',
-        text: 'Falha ao cancelar upload: ' + (error as Error).message,
-      });
-    } finally {
-      setUploading(false);
-      setActiveJobId(null);
-    }
-  };
+  }, []);
 
   useEffect(() => {
     void refreshDriveStatus();
-    window.conduit.upload.onProgress((raw: unknown) => {
-      const data = raw as ProgressEvent;
-      appendLog({
-        id: `${Date.now()}-${data.type}`,
-        type: data.type,
-        text: JSON.stringify(data),
-      });
+  }, [refreshDriveStatus]);
 
-      if (data.type === 'done') {
-        const doneData = data.data as { code?: number | null; signal?: string | null };
-        if (doneData?.code === 0) {
-          setDoneMessage('Upload concluído ✅');
-        }
-        setUploading(false);
-        setActiveJobId(null);
-      }
-      if (data.type === 'error') {
-        setUploading(false);
-      }
-    });
-  }, []);
+  const handleNewUpload = () => setCurrentView('newUpload');
+  const handleGoToUploads = () => setCurrentView('uploads');
+
+  const navItems = [
+    {
+      id: 'drive' as const,
+      label: 'Conduit Drive',
+      icon: (
+        <svg aria-hidden viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor">
+          <path d="M12 3c-1.1 0-2 .9-2 2v3H7.5a4.5 4.5 0 0 0-.4 9H11v3c0 1.1.9 2 2 2a2 2 0 0 0 1.46-.64l5.5-6a2 2 0 0 0 0-2.72l-5.5-6A2 2 0 0 0 13 3h-1Zm0 2h1l5.5 6-5.5 6H12v-5H7.1a2.5 2.5 0 0 1 0-5H12V5Z" />
+        </svg>
+      ),
+      accessory: driveStatus?.connected ? (
+        <span className="text-emerald-600 flex items-center gap-1 text-sm font-medium">
+          <svg aria-hidden viewBox="0 0 20 20" className="h-4 w-4" fill="currentColor">
+            <path d="m8.5 13.3-2.8-2.8a1 1 0 0 0-1.4 1.4l3.5 3.5a1 1 0 0 0 1.4 0l6.5-6.5a1 1 0 0 0-1.4-1.4l-5.8 5.8Z" />
+          </svg>
+          Conectado
+        </span>
+      ) : null,
+    },
+    {
+      id: 'uploads' as const,
+      label: 'Uploads',
+      icon: (
+        <svg aria-hidden viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor">
+          <path d="M12 2a1 1 0 0 0-.7.3l-4 4a1 1 0 0 0 1.4 1.4L11 5.4V15a1 1 0 1 0 2 0V5.4l2.3 2.3a1 1 0 0 0 1.4-1.4l-4-4A1 1 0 0 0 12 2Zm-5 11a1 1 0 0 0-1 1v4a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-4a1 1 0 1 0-2 0v4a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-4a1 1 0 0 0-1-1Z" />
+        </svg>
+      ),
+    },
+    {
+      id: 'settings' as const,
+      label: 'Configurações',
+      icon: (
+        <svg aria-hidden viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor">
+          <path d="M12 2a1 1 0 0 0-1 1v1.26a7.04 7.04 0 0 0-1.6.66l-.9-.9a1 1 0 0 0-1.4 0l-1.4 1.4a1 1 0 0 0 0 1.42l.9.9a7.04 7.04 0 0 0-.66 1.6H3a1 1 0 0 0-1 1v2c0 .55.45 1 1 1h1.26c.14.57.37 1.1.66 1.6l-.9.9a1 1 0 0 0 0 1.4l1.4 1.4a1 1 0 0 0 1.42 0l.9-.9c.5.29 1.03.52 1.6.66V21c0 .55.45 1 1 1h2a1 1 0 0 0 1-1v-1.26c.57-.14 1.1-.37 1.6-.66l.9.9a1 1 0 0 0 1.4 0l1.4-1.4a1 1 0 0 0 0-1.42l-.9-.9c.29-.5.52-1.03.66-1.6H21a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1h-1.26a7.04 7.04 0 0 0-.66-1.6l.9-.9a1 1 0 0 0 0-1.4l-1.4-1.4a1 1 0 0 0-1.42 0l-.9.9a7.04 7.04 0 0 0-1.6-.66V3a1 1 0 0 0-1-1h-2Zm1 4.17c.54.14 1.05.36 1.52.65a1 1 0 0 0 .13.08c.47.3.9.66 1.27 1.07.3.36.56.75.77 1.16a1 1 0 0 0 .06.1c.3.47.52.98.66 1.52.02.05.02.1.02.15.11.43.17.88.17 1.34a6 6 0 1 1-4.6-5.86ZM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z" />
+        </svg>
+      ),
+    },
+  ];
+
+  const renderContent = () => {
+    switch (currentView) {
+      case 'system':
+        return <SystemScreen onNewUpload={handleNewUpload} />;
+      case 'uploads':
+        return <UploadsScreen onNewUpload={handleNewUpload} />;
+      case 'newUpload':
+        return (
+          <UploadPage
+            driveStatus={driveStatus}
+            driveLoading={driveLoading}
+            driveError={driveError}
+            onDriveConnect={handleDriveConnect}
+            onRefreshDriveStatus={refreshDriveStatus}
+          />
+        );
+      case 'drive':
+        return (
+          <PlaceholderScreen
+            title="Conduit Drive"
+            description="Escolha a pasta remota e configure suas conexões. Em desenvolvimento."
+          />
+        );
+      case 'settings':
+        return (
+          <PlaceholderScreen
+            title="Configurações"
+            description="Gerencie conta, plano e preferências. Em desenvolvimento."
+          />
+        );
+      default:
+        return null;
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-conduit-bg text-white flex items-center justify-center p-6">
-      <div className="w-full max-w-2xl rounded-xl bg-conduit-card p-8 shadow-2xl border border-white/10">
-        <header className="mb-6">
-          <p className="text-sm uppercase tracking-wide text-white/60">
-            Conduit v1.2 · Etapa 4.2
-          </p>
-          <h1 className="text-3xl font-semibold mt-2">Upload MVP</h1>
-        </header>
-
-        <div className="space-y-6">
-          <section className="rounded-lg border border-white/10 bg-black/30 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-xs uppercase tracking-wide text-white/60">Google Drive</p>
-                <p className="text-lg font-semibold">
-                  {driveStatus?.connected ? 'Conectado' : driveLoading ? 'Conectando...' : 'Desconectado'}
-                </p>
-                {driveStatus?.configPath && (
-                  <p className="text-[11px] text-white/50 break-all mt-1">{driveStatus.configPath}</p>
-                )}
-                {driveError && <p className="text-rose-300 text-sm mt-1">{driveError}</p>}
-              </div>
-              {!driveStatus?.connected && (
-                <button
-                  type="button"
-                  onClick={handleDriveConnect}
-                  disabled={driveLoading}
-                  className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium shadow hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed"
-                >
-                  {driveLoading ? 'Conectando...' : 'Conectar Google Drive'}
-                </button>
-              )}
-            </div>
-          </section>
-
-          <button
-            type="button"
-            onClick={handlePickFolder}
-            disabled={status === 'loading'}
-            className="w-full rounded-lg bg-indigo-500 px-4 py-3 text-lg font-medium shadow transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {status === 'loading' ? 'Abrindo o seletor...' : 'Selecionar pasta local'}
-          </button>
-
-          {folderPath && (
-            <div className="rounded-lg border border-white/10 bg-black/30 p-4 text-sm">
-              <p className="text-white/60 text-xs uppercase tracking-wide">
-                Pasta selecionada
-              </p>
-              <p className="mt-1 font-mono text-base text-white break-all">{folderPath}</p>
-              {remoteTarget && (
-                <p className="mt-2 text-white/60 text-xs">
-                  Remote alvo:{' '}
-                  <span className="font-mono text-white text-sm break-all">{remoteTarget}</span>
-                </p>
-              )}
-            </div>
-          )}
-
-          {status === 'error' && errorMessage && (
-            <p className="text-rose-300 text-sm">{errorMessage}</p>
-          )}
-
-          <div className="flex items-center gap-3">
+    <SidebarLayout
+      sidebar={
+        <div className="flex h-full flex-col">
+          <div className="px-5 pt-6 pb-4 border-b border-slate-200">
             <button
               type="button"
-              onClick={handleUploadStart}
-              disabled={!folderPath || !driveStatus?.connected || uploading}
-              className="flex-1 rounded-lg bg-emerald-500 px-4 py-3 text-lg font-medium shadow transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+              onClick={() => setCurrentView('uploads')}
+              className="text-left"
             >
-              {uploading ? 'Enviando...' : 'Iniciar Upload'}
+              <p className="text-xs uppercase tracking-[0.22em] text-slate-500 font-semibold">
+                Conduit
+              </p>
+              <p className="text-xl font-semibold text-slate-900">Gerenciador</p>
             </button>
-            {uploading && (
-              <button
-                type="button"
-                onClick={handleUploadCancel}
-                className="rounded-lg border border-white/20 px-4 py-3 text-sm font-medium shadow hover:bg-white/10"
-              >
-                Cancelar upload
-              </button>
-            )}
           </div>
 
-          {doneMessage && <p className="text-emerald-300 text-sm">{doneMessage}</p>}
+          <div className="p-5 flex-1 flex flex-col gap-6">
+            <button
+              type="button"
+              onClick={handleNewUpload}
+              className="w-full rounded-xl bg-blue-600 px-4 py-3 text-white font-semibold shadow-md shadow-blue-200 transition hover:bg-blue-500 active:translate-y-[1px]"
+            >
+              Novo Upload
+            </button>
 
-          <div className="rounded-lg border border-white/10 bg-black/30 p-4">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs uppercase tracking-wide text-white/60">Logs</p>
-              <p className="text-xs text-white/50">{logs.length} linhas</p>
-            </div>
-            <div className="max-h-64 overflow-auto space-y-1 text-sm font-mono leading-relaxed">
-              {logs.length === 0 && <p className="text-white/50">Aguardando eventos...</p>}
-              {logs.map((log) => (
-                <p
-                  key={log.id}
-                  className={
-                    log.type === 'error'
-                      ? 'text-rose-300'
-                      : log.type === 'done'
-                        ? 'text-emerald-300'
-                        : 'text-white/80'
-                  }
-                >
-                  {log.text}
-                </p>
-              ))}
-            </div>
+            <nav className="space-y-2">
+              {navItems.map((item) => {
+                const isActive =
+                  currentView === item.id ||
+                  (item.id === 'uploads' && (currentView === 'newUpload' || currentView === 'system'));
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      item.id === 'uploads' ? handleGoToUploads() : setCurrentView(item.id)
+                    }
+                    className={`w-full flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-semibold transition border ${
+                      isActive
+                        ? 'bg-slate-100 text-slate-900 border-slate-200'
+                        : 'text-slate-700 border-transparent hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <span className="text-slate-500">{item.icon}</span>
+                      {item.label}
+                    </span>
+                    {item.accessory}
+                  </button>
+                );
+              })}
+            </nav>
           </div>
+
+          <SidebarUser profile={profile} loading={profileLoading} />
         </div>
-      </div>
-    </div>
+      }
+    >
+      {renderContent()}
+    </SidebarLayout>
   );
 }
 
